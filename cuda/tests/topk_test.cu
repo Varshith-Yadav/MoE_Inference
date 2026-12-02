@@ -7,14 +7,14 @@
 #include "moe/topk.h"
 
 
-#define CUDA_CHECK(call)                                      
-    do {                                                      
-        cudaError_t err = call;                               
-        if (err != cudaSuccess) {                             
-            std::cerr << "CUDA Error: "                       
-                      << cudaGetErrorString(err) << std::endl;
-            return 1;                                         
-        }                                                     
+#define CUDA_CHECK(call)                                      \
+    do {                                                      \
+        cudaError_t err = call;                               \
+        if (err != cudaSuccess) {                             \
+            std::cerr << "CUDA Error: "                       \
+                      << cudaGetErrorString(err) << std::endl;\
+            return 1;                                         \
+        }                                                     \
     } while (0)
 
 

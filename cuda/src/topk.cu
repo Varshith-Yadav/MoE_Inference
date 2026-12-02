@@ -4,7 +4,7 @@
 
 #define MAX_TOPK 8
 
-__gloabl__ void topk_routing_kernel(const float* logits, int * topk_indices, float* topk_weights, int num_tokens, int num_experts, int k){
+__global__ void topk_routing_kernel(const float* logits, int* topk_indices, float* topk_weights, int num_tokens, int num_experts, int k){
     int tokenid = blockDim.x * blockIdx.x + threadIdx.x;
 
     if(tokenid >= num_tokens){
@@ -31,7 +31,7 @@ __gloabl__ void topk_routing_kernel(const float* logits, int * topk_indices, flo
     for(int expert = 0; expert<num_experts; expert++){
 
         float value = token_logits[expert];
-        for(int j =0; j<k; j+){
+        for(int j = 0; j < k; j++){
             bool better = value > best_values[j] || (value == best_values[j] && expert < best_indices[j]);
             if(better){
                 // shift existing candidates
@@ -61,8 +61,8 @@ __gloabl__ void topk_routing_kernel(const float* logits, int * topk_indices, flo
         denominator += exp_values[i];
     }
     // store results
-    for(int i = 0; i< k; i++){
-        int output_idx = token_id * k +1;
+    for(int i = 0; i < k; i++){
+        int output_idx = tokenid * k + i;
         topk_indices[output_idx] = best_indices[i];
         topk_weights[output_idx] = exp_values[i] / denominator;
     }
@@ -70,8 +70,11 @@ __gloabl__ void topk_routing_kernel(const float* logits, int * topk_indices, flo
 
 
 cudaError_t launch_topk_routing(const float* logits, int* topk_indices, float* topk_weights, int num_tokens, int num_experts, int k, cudaStream_t stream){
-    if (k <= 0 || k> MAX_TOPK || k> numm_experts){
+    if (num_tokens < 0 || num_experts <= 0 || k <= 0 || k > MAX_TOPK || k > num_experts){
         return cudaErrorInvalidValue;
+    }
+    if (num_tokens == 0){
+        return cudaSuccess;
     }
     int threads = 256;
     int blocks = (num_tokens + threads - 1) / threads;
