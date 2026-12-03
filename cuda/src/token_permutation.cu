@@ -25,6 +25,7 @@ __global__ void token_permutation_kernel(
     // Reserve a unique position inside this expert's region.
     int local_position = atomicAdd(
         &write_cursors[expert_id],
+        1
     );
 
     // Calculate the final destination.

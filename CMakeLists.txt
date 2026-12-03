@@ -41,3 +41,6 @@ add_test(NAME topk_test COMMAND topk_test)
 add_executable(moe_forward_test cuda/tests/moe_forward_test.cu)
 target_link_libraries(moe_forward_test PRIVATE moe_cuda)
 add_test(NAME moe_forward_test COMMAND moe_forward_test)
+
+add_executable(moe_benchmark cuda/tests/moe_benchmark.cu)
+target_link_libraries(moe_benchmark PRIVATE moe_cuda)
