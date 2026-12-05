@@ -1,89 +1,150 @@
 #include <cuda_runtime.h>
+#include "moe/grouped_gemm.cuh"
+#include "moe/topk.h"
+#include <cstddef>
 
-// Naive expert-specific GEMM.
+#define TILE_M 16
+#define TILE_N 16
+#define TILE_K 16
+
+// Tiled expert-specific GEMM.
 //
-// grouped_tokens:           [M, D]
-// sorted_assignment_ids:    [M]
-// topk_indices:             [N * K]
-// expert_weights:           [E, D, H]
-// grouped_hidden:           [M, H]
+// grouped_tokens: [M, D]
+// expert_offsets: [E + 1]
+// expert_weights: [E, D, H]
+// grouped_hidden: [M, H]
+//
+// Each block processes rows belonging to exactly one expert.
 
-__global__ void expert_gemm1_kernel(
-    const float* grouped_tokens,
-    const int* sorted_assignment_ids,
-    const int* topk_indices,
-    const float* expert_weights,
-    float* grouped_hidden,
+__global__ void expert_gemm1_tiled_kernel(
+    const float* __restrict__ grouped_tokens,
+    const int* __restrict__ expert_offsets,
+    const float* __restrict__ expert_weights,
+    float* __restrict__ grouped_hidden,
     int num_assignments,
-    int num_tokens,
+    int num_experts,
     int input_dim,
-    int hidden_dim,
-    int k
+    int hidden_dim
 ) {
-    int idx = blockIdx.x * blockDim.x + threadIdx.x;
 
-    int total_elements = num_assignments * hidden_dim;
+    __shared__ float shared_A[TILE_M][TILE_K];
+    __shared__ float shared_B[TILE_K][TILE_N];
 
-    if (idx >= total_elements) {
+    const int tx = threadIdx.x;
+    const int ty = threadIdx.y;
+
+    // Number of row tiles allocated per expert.
+    const int tiles_per_expert =
+        (num_assignments + TILE_M - 1) / TILE_M;
+
+    // Identify expert and tile within that expert.
+    const int expert_id =
+        blockIdx.y / tiles_per_expert;
+
+    const int tile_id =
+        blockIdx.y % tiles_per_expert;
+
+    if (expert_id >= num_experts) {
         return;
     }
 
-    // Identify output coordinates.
-    int row = idx / hidden_dim;
-    int col = idx % hidden_dim;
+    const int expert_start = expert_offsets[expert_id];
+    const int expert_end = expert_offsets[expert_id + 1];
 
-    // Recover original assignment.
-    int assignment_id = sorted_assignment_ids[row];
+    const int row =
+        expert_start + tile_id * TILE_M + ty;
 
-    // Identify the expert responsible for this row.
-    int expert_id = topk_indices[assignment_id];
+    const int col =
+        blockIdx.x * TILE_N + tx;
 
-    // Input token row.
-    const float* input =
-        grouped_tokens + row * input_dim;
-
-    // Expert-specific weight matrix.
     const float* weights =
-        expert_weights
-        + expert_id * input_dim * hidden_dim;
+        expert_weights +
+        static_cast<size_t>(expert_id) *
+        input_dim * hidden_dim;
 
-    float sum = 0.0f;
+    float accumulator = 0.0f;
 
-    // Dot product.
-    for (int d = 0; d < input_dim; d++) {
+    // Iterate over input dimension in TILE_K chunks.
+    for (int tile = 0; tile < input_dim; tile += TILE_K) {
 
-        float x = input[d];
+        const int input_col = tile + tx;
+        const int weight_row = tile + ty;
 
-        float w = weights[d * hidden_dim + col];
+        // Load input tile.
+        if (row < expert_end &&
+            row < num_assignments &&
+            input_col < input_dim) {
 
-        sum += x * w;
+            shared_A[ty][tx] =
+                grouped_tokens[
+                    static_cast<size_t>(row) * input_dim +
+                    input_col
+                ];
+
+        } else {
+
+            shared_A[ty][tx] = 0.0f;
+        }
+
+        // Load expert weight tile.
+        if (weight_row < input_dim &&
+            col < hidden_dim) {
+
+            shared_B[ty][tx] =
+                weights[
+                    static_cast<size_t>(weight_row) * hidden_dim +
+                    col
+                ];
+
+        } else {
+
+            shared_B[ty][tx] = 0.0f;
+        }
+
+        __syncthreads();
+
+        // Compute partial matrix multiplication.
+        #pragma unroll
+        for (int k = 0; k < TILE_K; k++) {
+
+            accumulator +=
+                shared_A[ty][k] *
+                shared_B[k][tx];
+        }
+
+        __syncthreads();
     }
 
-    // Store output.
-    grouped_hidden[row * hidden_dim + col] = sum;
+    // Store result.
+    if (row < expert_end &&
+        row < num_assignments &&
+        col < hidden_dim) {
+
+        grouped_hidden[
+            static_cast<size_t>(row) * hidden_dim + col
+        ] = accumulator;
+    }
 }
 
 
 // Host wrapper.
 cudaError_t launch_expert_gemm1(
     const float* grouped_tokens,
-    const int* sorted_assignment_ids,
-    const int* topk_indices,
+    const int* expert_offsets,
     const float* expert_weights,
     float* grouped_hidden,
     int num_assignments,
-    int num_tokens,
+    int num_experts,
     int input_dim,
     int hidden_dim,
-    int k,
     cudaStream_t stream
 ) {
 
     if (num_assignments < 0 ||
-        num_tokens <= 0 ||
+        num_experts <= 0 ||
         input_dim <= 0 ||
-        hidden_dim <= 0 ||
-        k <= 0) {
+        hidden_dim <= 0) {
+
         return cudaErrorInvalidValue;
     }
 
@@ -91,25 +152,52 @@ cudaError_t launch_expert_gemm1(
         return cudaSuccess;
     }
 
-    int total_elements = num_assignments * hidden_dim;
+    const int tiles_per_expert =
+        (num_assignments + TILE_M - 1) / TILE_M;
 
-    int threads = 256;
+    dim3 block(TILE_N, TILE_M);
 
-    int blocks =
-        (total_elements + threads - 1) / threads;
+    dim3 grid(
+        (hidden_dim + TILE_N - 1) / TILE_N,
+        num_experts * tiles_per_expert
+    );
 
-    expert_gemm1_kernel<<<blocks, threads, 0, stream>>>(
+    expert_gemm1_tiled_kernel<<<grid, block, 0, stream>>>(
         grouped_tokens,
-        sorted_assignment_ids,
-        topk_indices,
+        expert_offsets,
         expert_weights,
         grouped_hidden,
         num_assignments,
-        num_tokens,
+        num_experts,
         input_dim,
-        hidden_dim,
-        k
+        hidden_dim
     );
 
     return cudaGetLastError();
+}
+
+cudaError_t launch_grouped_gemm1_bias_gelu(
+    const float* grouped_tokens,
+    const int* expert_offsets,
+    const float* expert_weights,
+    const float* expert_bias,
+    float* grouped_hidden,
+    int num_assignments,
+    int num_experts,
+    int input_dim,
+    int hidden_dim,
+    cudaStream_t stream
+) {
+    return moe_detail::launch_grouped_gemm_impl<true>(
+        grouped_tokens,
+        expert_offsets,
+        expert_weights,
+        expert_bias,
+        grouped_hidden,
+        num_assignments,
+        num_experts,
+        input_dim,
+        hidden_dim,
+        stream
+    );
 }

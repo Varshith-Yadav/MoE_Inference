@@ -106,15 +106,16 @@ void fill_deterministic(std::vector<float>& buf, unsigned int seed) {
     }
 }
 
-}  // namespace
-
-int main() {
-    const int num_tokens = 16;
-    const int num_experts = 8;
-    const int input_dim = 32;
-    const int hidden_dim = 64;
-    const int top_k = 2;
-
+bool run_test_case(
+    const char* name,
+    int num_tokens,
+    int num_experts,
+    int input_dim,
+    int hidden_dim,
+    int top_k,
+    bool collapse_some_experts,
+    MoEWorkspace* shared_ws
+) {
     std::vector<float> h_input(num_tokens * input_dim);
     std::vector<float> h_logits(num_tokens * num_experts);
     std::vector<float> h_w1(num_experts * input_dim * hidden_dim);
@@ -126,6 +127,16 @@ int main() {
 
     fill_deterministic(h_input, 1u);
     fill_deterministic(h_logits, 2u);
+    if (collapse_some_experts) {
+        // Force experts 2 and 6 to receive zero tokens, and expert 0 > 32 tokens.
+        for (int t = 0; t < num_tokens; ++t) {
+            h_logits[t * num_experts + 0] += 3.0f;
+            if (num_experts > 6) {
+                h_logits[t * num_experts + 2] = -10.0f;
+                h_logits[t * num_experts + 6] = -10.0f;
+            }
+        }
+    }
     fill_deterministic(h_w1, 3u);
     fill_deterministic(h_b1, 4u);
     fill_deterministic(h_w2, 5u);
@@ -155,10 +166,18 @@ int main() {
     CUDA_CHECK(cudaMemcpy(d_w2, h_w2.data(), h_w2.size() * sizeof(float), cudaMemcpyHostToDevice));
     CUDA_CHECK(cudaMemcpy(d_b2, h_b2.data(), h_b2.size() * sizeof(float), cudaMemcpyHostToDevice));
 
-    CUDA_CHECK(launch_moe_forward(
-        d_input, d_logits, d_w1, d_b1, d_w2, d_b2, d_output,
-        num_tokens, num_experts, input_dim, hidden_dim, top_k
-    ));
+    if (shared_ws != nullptr) {
+        CUDA_CHECK(launch_moe_forward_with_workspace(
+            d_input, d_logits, d_w1, d_b1, d_w2, d_b2, d_output,
+            num_tokens, num_experts, input_dim, hidden_dim, top_k, shared_ws
+        ));
+        CUDA_CHECK(cudaDeviceSynchronize());
+    } else {
+        CUDA_CHECK(launch_moe_forward(
+            d_input, d_logits, d_w1, d_b1, d_w2, d_b2, d_output,
+            num_tokens, num_experts, input_dim, hidden_dim, top_k
+        ));
+    }
 
     CUDA_CHECK(cudaMemcpy(h_gpu.data(), d_output, h_gpu.size() * sizeof(float), cudaMemcpyDeviceToHost));
 
@@ -178,9 +197,25 @@ int main() {
     cudaFree(d_b2);
     cudaFree(d_output);
 
-    std::cout << "Max absolute diff vs CPU reference: " << max_abs_diff << std::endl;
     bool passed = std::isfinite(max_abs_diff) && max_abs_diff < 1e-4f;
-    std::cout << "RESULT: " << (passed ? "PASSED" : "FAILED") << std::endl;
+    std::cout << "[" << name << "] Max abs diff: " << max_abs_diff
+              << " -> " << (passed ? "PASSED" : "FAILED") << std::endl;
+    return passed;
+}
 
-    return passed ? 0 : 1;
+}  // namespace
+
+int main() {
+    bool all_passed = true;
+
+    all_passed &= run_test_case("aligned_basic", 16, 8, 32, 64, 2, false, nullptr);
+
+    MoEWorkspace ws;
+    CUDA_CHECK(init_moe_workspace(&ws, 128, 8, 73, 135, 2));
+    all_passed &= run_test_case("unaligned_skewed_ws", 128, 8, 73, 135, 2, true, &ws);
+    all_passed &= run_test_case("reused_smaller_ws", 19, 8, 73, 135, 2, true, &ws);
+    free_moe_workspace(&ws);
+
+    std::cout << "RESULT: " << (all_passed ? "PASSED" : "FAILED") << std::endl;
+    return all_passed ? 0 : 1;
 }

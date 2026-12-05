@@ -1,0 +1,149 @@
+GPU: NVIDIA GeForce RTX 3060 | SMs: 28 | Global Mem: 12287 MB | CC: 8.6
+
+>>> SUITE 1: BATCH SIZE SWEEP (Uniform Routing, D=512, H=1024, E=8, K=2)
+
+====================================================================
+Config: tokens=1 experts=8 top_k=2 input_dim=512 hidden_dim=1024 dist=uniform (iters=50)
+--------------------------------------------------------------------
+Steady-state GPU (pre-allocated): mean=0.2731 ms | min=0.2038 ms | p95=0.3564 ms
+Host wall-clock per iter:         mean=0.3638 ms
+Throughput (steady-state):        3661.1 tokens/sec (273.14 us/token)
+launch_moe_forward (with alloc):  mean=0.2263 ms | alloc overhead=0.0000 ms | 4418.8 tokens/sec
+--------------------------------------------------------------------
+Stage                      Mean (ms)    Min (ms)    P95 (ms) Share (%)
+--------------------------------------------------------------------
+1. Top-K routing              0.0181      0.0051      0.0881     6.61%
+2. Expert counting            0.0272      0.0082      0.0870     9.95%
+3. Prefix sum                 0.0358      0.0041      0.1044    13.10%
+4. Token permutation          0.0363      0.0051      0.1034    13.27%
+5. Token gathering            0.0353      0.0041      0.0891    12.94%
+6. Expert GEMM 1              0.0400      0.0297      0.1034    14.65%
+7. Bias + GELU                0.0123      0.0041      0.0655     4.49%
+8. Expert GEMM 2              0.0554      0.0512      0.0686    20.29%
+9. Output combine             0.0128      0.0061      0.0707     4.69%
+
+====================================================================
+Config: tokens=16 experts=8 top_k=2 input_dim=512 hidden_dim=1024 dist=uniform (iters=50)
+--------------------------------------------------------------------
+Steady-state GPU (pre-allocated): mean=0.3810 ms | min=0.2580 ms | p95=0.4260 ms
+Host wall-clock per iter:         mean=0.4688 ms
+Throughput (steady-state):        41990.3 tokens/sec (23.82 us/token)
+launch_moe_forward (with alloc):  mean=0.3566 ms | alloc overhead=0.0000 ms | 44865.3 tokens/sec
+
+====================================================================
+Config: tokens=64 experts=8 top_k=2 input_dim=512 hidden_dim=1024 dist=uniform (iters=50)
+--------------------------------------------------------------------
+Steady-state GPU (pre-allocated): mean=0.7834 ms | min=0.6676 ms | p95=1.1909 ms
+Host wall-clock per iter:         mean=0.8980 ms
+Throughput (steady-state):        81693.0 tokens/sec (12.24 us/token)
+launch_moe_forward (with alloc):  mean=1.5983 ms | alloc overhead=0.8149 ms | 40041.9 tokens/sec
+
+====================================================================
+Config: tokens=256 experts=8 top_k=2 input_dim=512 hidden_dim=1024 dist=uniform (iters=50)
+--------------------------------------------------------------------
+Steady-state GPU (pre-allocated): mean=2.0850 ms | min=1.9886 ms | p95=2.4607 ms
+Host wall-clock per iter:         mean=2.2230 ms
+Throughput (steady-state):        122780.1 tokens/sec (8.14 us/token)
+launch_moe_forward (with alloc):  mean=3.9171 ms | alloc overhead=1.8321 ms | 65353.8 tokens/sec
+--------------------------------------------------------------------
+Stage                      Mean (ms)    Min (ms)    P95 (ms) Share (%)
+--------------------------------------------------------------------
+1. Top-K routing              0.0221      0.0072      0.0338     1.06%
+2. Expert counting            0.0452      0.0102      0.1710     2.17%
+3. Prefix sum                 0.0273      0.0041      0.1065     1.31%
+4. Token permutation          0.0330      0.0092      0.0829     1.58%
+5. Token gathering            0.0498      0.0092      0.0799     2.39%
+6. Expert GEMM 1              0.9768      0.9513      1.0445    46.85%
+7. Bias + GELU                0.0190      0.0184      0.0195     0.91%
+8. Expert GEMM 2              0.8978      0.8653      0.9103    43.06%
+9. Output combine             0.0140      0.0133      0.0143     0.67%
+
+====================================================================
+Config: tokens=1024 experts=8 top_k=2 input_dim=512 hidden_dim=1024 dist=uniform (iters=25)
+--------------------------------------------------------------------
+Steady-state GPU (pre-allocated): mean=8.5330 ms | min=7.7179 ms | p95=9.0092 ms
+Host wall-clock per iter:         mean=8.8493 ms
+Throughput (steady-state):        120004.8 tokens/sec (8.33 us/token)
+launch_moe_forward (with alloc):  mean=11.5674 ms | alloc overhead=3.0345 ms | 88524.3 tokens/sec
+
+====================================================================
+Config: tokens=4096 experts=8 top_k=2 input_dim=512 hidden_dim=1024 dist=uniform (iters=25)
+--------------------------------------------------------------------
+Steady-state GPU (pre-allocated): mean=35.0992 ms | min=33.6415 ms | p95=36.5056 ms
+Host wall-clock per iter:         mean=36.0234 ms
+Throughput (steady-state):        116697.7 tokens/sec (8.57 us/token)
+launch_moe_forward (with alloc):  mean=38.0692 ms | alloc overhead=2.9699 ms | 107593.6 tokens/sec
+--------------------------------------------------------------------
+Stage                      Mean (ms)    Min (ms)    P95 (ms) Share (%)
+--------------------------------------------------------------------
+1. Top-K routing              0.0846      0.0082      0.1926     0.24%
+2. Expert counting            0.1187      0.0061      0.2888     0.34%
+3. Prefix sum                 0.0722      0.0041      0.2068     0.21%
+4. Token permutation          0.1060      0.0072      0.3062     0.30%
+5. Token gathering            0.1648      0.1269      0.2509     0.47%
+6. Expert GEMM 1             17.3548     16.7619     18.7720    49.44%
+7. Bias + GELU                0.2762      0.2621      0.2662     0.79%
+8. Expert GEMM 2             16.7247     15.9519     17.5258    47.65%
+9. Output combine             0.1973      0.1864      0.1884     0.56%
+
+>>> SUITE 2: ROUTING DISTRIBUTION SWEEP (N=1024, D=512, H=1024, E=8, K=2)
+
+====================================================================
+Config: tokens=1024 experts=8 top_k=2 input_dim=512 hidden_dim=1024 dist=uniform (iters=25)
+--------------------------------------------------------------------
+Steady-state GPU (pre-allocated): mean=8.3723 ms | min=7.6954 ms | p95=9.3174 ms
+Host wall-clock per iter:         mean=8.6626 ms
+Throughput (steady-state):        122307.4 tokens/sec (8.18 us/token)
+launch_moe_forward (with alloc):  mean=10.6655 ms | alloc overhead=2.2932 ms | 96010.4 tokens/sec
+--------------------------------------------------------------------
+Stage                      Mean (ms)    Min (ms)    P95 (ms) Share (%)
+--------------------------------------------------------------------
+1. Top-K routing              0.0194      0.0082      0.0379     0.23%
+2. Expert counting            0.0495      0.0102      0.1034     0.59%
+3. Prefix sum                 0.0169      0.0060      0.0471     0.20%
+4. Token permutation          0.0456      0.0102      0.1075     0.54%
+5. Token gathering            0.0715      0.0287      0.1618     0.85%
+6. Expert GEMM 1              4.3511      3.8676      5.4129    51.97%
+7. Bias + GELU                0.0650      0.0645      0.0655     0.78%
+8. Expert GEMM 2              3.7136      3.5328      4.5701    44.36%
+9. Output combine             0.0397      0.0389      0.0430     0.47%
+
+====================================================================
+Config: tokens=1024 experts=8 top_k=2 input_dim=512 hidden_dim=1024 dist=zipf (iters=25)
+--------------------------------------------------------------------
+Steady-state GPU (pre-allocated): mean=8.0560 ms | min=7.5622 ms | p95=8.8607 ms
+Host wall-clock per iter:         mean=8.3628 ms
+Throughput (steady-state):        127110.0 tokens/sec (7.87 us/token)
+launch_moe_forward (with alloc):  mean=10.3966 ms | alloc overhead=2.3406 ms | 98493.7 tokens/sec
+--------------------------------------------------------------------
+Stage                      Mean (ms)    Min (ms)    P95 (ms) Share (%)
+--------------------------------------------------------------------
+1. Top-K routing              0.0348      0.0061      0.1116     0.43%
+2. Expert counting            0.0565      0.0061      0.2662     0.70%
+3. Prefix sum                 0.0472      0.0041      0.2550     0.59%
+4. Token permutation          0.0427      0.0061      0.1280     0.53%
+5. Token gathering            0.0638      0.0335      0.1526     0.79%
+6. Expert GEMM 1              4.0478      3.8513      5.1159    50.25%
+7. Bias + GELU                0.0663      0.0655      0.0676     0.82%
+8. Expert GEMM 2              3.6320      3.3772      4.3674    45.08%
+9. Output combine             0.0648      0.0461      0.0594     0.80%
+
+====================================================================
+Config: tokens=1024 experts=8 top_k=2 input_dim=512 hidden_dim=1024 dist=collapsed (iters=25)
+--------------------------------------------------------------------
+Steady-state GPU (pre-allocated): mean=7.9632 ms | min=7.5274 ms | p95=8.9559 ms
+Host wall-clock per iter:         mean=8.2386 ms
+Throughput (steady-state):        128592.2 tokens/sec (7.78 us/token)
+launch_moe_forward (with alloc):  mean=10.6047 ms | alloc overhead=2.6416 ms | 96560.5 tokens/sec
+--------------------------------------------------------------------
+Stage                      Mean (ms)    Min (ms)    P95 (ms) Share (%)
+--------------------------------------------------------------------
+1. Top-K routing              0.0187      0.0072      0.0441     0.24%
+2. Expert counting            0.0327      0.0102      0.0666     0.41%
+3. Prefix sum                 0.0346      0.0051      0.0563     0.43%
+4. Token permutation          0.0222      0.0072      0.0563     0.28%
+5. Token gathering            0.0603      0.0338      0.1167     0.76%
+6. Expert GEMM 1              4.0131      3.8564      5.1476    50.40%
+7. Bias + GELU                0.0662      0.0655      0.0666     0.83%
+8. Expert GEMM 2              3.6531      3.3935      4.8486    45.88%
+9. Output combine             0.0623      0.0461      0.0522     0.78%

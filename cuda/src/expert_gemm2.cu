@@ -1,4 +1,6 @@
 #include <cuda_runtime.h>
+#include "moe/grouped_gemm.cuh"
+#include "moe/topk.h"
 
 // Naive expert-specific second GEMM.
 //
@@ -107,4 +109,29 @@ cudaError_t launch_expert_gemm2(
     );
 
     return cudaGetLastError();
+}
+
+cudaError_t launch_grouped_gemm2(
+    const float* grouped_hidden,
+    const int* expert_offsets,
+    const float* expert_weights_2,
+    float* grouped_outputs,
+    int num_assignments,
+    int num_experts,
+    int hidden_dim,
+    int output_dim,
+    cudaStream_t stream
+) {
+    return moe_detail::launch_grouped_gemm_impl<false>(
+        grouped_hidden,
+        expert_offsets,
+        expert_weights_2,
+        nullptr,
+        grouped_outputs,
+        num_assignments,
+        num_experts,
+        hidden_dim,
+        output_dim,
+        stream
+    );
 }

@@ -26,17 +26,16 @@
 
 namespace {
 
-constexpr int kNumStages = 9;
+constexpr int kNumStages = 8;
 const char* kStageNames[kNumStages] = {
     "1. Top-K routing",
     "2. Expert counting",
     "3. Prefix sum",
     "4. Token permutation",
     "5. Token gathering",
-    "6. Expert GEMM 1",
-    "7. Bias + GELU",
-    "8. Expert GEMM 2",
-    "9. Output combine",
+    "6. Tiled GEMM1+GELU",
+    "7. Tiled GEMM2",
+    "8. Output combine",
 };
 
 enum class RoutingDist {
@@ -188,17 +187,9 @@ void run_benchmark(const BenchConfig& cfg, bool print_stage_table) {
     d_w2.upload(h_w2);
     d_b2.upload(h_b2);
 
-    // Pre-allocated workspace for steady-state GPU timing.
-    DeviceArray<int> d_topk_indices(M);
-    DeviceArray<float> d_topk_weights(M);
-    DeviceArray<int> d_expert_counts(E);
-    DeviceArray<int> d_expert_offsets(E + 1);
-    DeviceArray<int> d_write_cursors(E);
-    DeviceArray<int> d_sorted_ids(M);
-    DeviceArray<float> d_grouped_tokens(static_cast<size_t>(M) * D);
-    DeviceArray<float> d_grouped_weights(M);
-    DeviceArray<float> d_grouped_hidden(static_cast<size_t>(M) * H);
-    DeviceArray<float> d_grouped_outputs(static_cast<size_t>(M) * D);
+    // Reusable workspace for steady-state GPU timing.
+    MoEWorkspace ws;
+    CUDA_CHECK(init_moe_workspace(&ws, N, E, D, H, K));
 
     cudaStream_t stream = nullptr;
     CUDA_CHECK(cudaStreamCreate(&stream));
@@ -210,24 +201,22 @@ void run_benchmark(const BenchConfig& cfg, bool print_stage_table) {
 
     auto run_pipeline = [&](bool record_events) {
         if (record_events) CUDA_CHECK(cudaEventRecord(events[0], stream));
-        CUDA_CHECK(launch_topk_routing(d_logits.ptr, d_topk_indices.ptr, d_topk_weights.ptr, N, E, K, stream));
+        CUDA_CHECK(launch_topk_routing(d_logits.ptr, ws.topk_indices, ws.topk_weights, N, E, K, stream));
         if (record_events) CUDA_CHECK(cudaEventRecord(events[1], stream));
-        CUDA_CHECK(launch_expert_count(d_topk_indices.ptr, d_expert_counts.ptr, M, E, stream));
+        CUDA_CHECK(launch_expert_count(ws.topk_indices, ws.expert_counts, M, E, stream));
         if (record_events) CUDA_CHECK(cudaEventRecord(events[2], stream));
-        CUDA_CHECK(launch_expert_prefix_sum(d_expert_counts.ptr, d_expert_offsets.ptr, E, stream));
+        CUDA_CHECK(launch_expert_prefix_sum(ws.expert_counts, ws.expert_offsets, E, stream));
         if (record_events) CUDA_CHECK(cudaEventRecord(events[3], stream));
-        CUDA_CHECK(launch_token_permutation(d_topk_indices.ptr, d_expert_offsets.ptr, d_write_cursors.ptr, d_sorted_ids.ptr, M, E, stream));
+        CUDA_CHECK(launch_token_permutation(ws.topk_indices, ws.expert_offsets, ws.write_cursors, ws.sorted_assignment_ids, M, E, stream));
         if (record_events) CUDA_CHECK(cudaEventRecord(events[4], stream));
-        CUDA_CHECK(launch_token_gather(d_input.ptr, d_sorted_ids.ptr, d_topk_weights.ptr, d_grouped_tokens.ptr, d_grouped_weights.ptr, M, D, K, stream));
+        CUDA_CHECK(launch_token_gather(d_input.ptr, ws.sorted_assignment_ids, ws.topk_weights, ws.grouped_tokens, ws.grouped_weights, M, D, K, stream));
         if (record_events) CUDA_CHECK(cudaEventRecord(events[5], stream));
-        CUDA_CHECK(launch_expert_gemm1(d_grouped_tokens.ptr, d_sorted_ids.ptr, d_topk_indices.ptr, d_w1.ptr, d_grouped_hidden.ptr, M, N, D, H, K, stream));
+        CUDA_CHECK(launch_grouped_gemm1_bias_gelu(ws.grouped_tokens, ws.expert_offsets, d_w1.ptr, d_b1.ptr, ws.grouped_hidden, M, E, D, H, stream));
         if (record_events) CUDA_CHECK(cudaEventRecord(events[6], stream));
-        CUDA_CHECK(launch_bias_gelu(d_grouped_hidden.ptr, d_sorted_ids.ptr, d_topk_indices.ptr, d_b1.ptr, M, H, K, stream));
+        CUDA_CHECK(launch_grouped_gemm2(ws.grouped_hidden, ws.expert_offsets, d_w2.ptr, ws.grouped_outputs, M, E, H, D, stream));
         if (record_events) CUDA_CHECK(cudaEventRecord(events[7], stream));
-        CUDA_CHECK(launch_expert_gemm2(d_grouped_hidden.ptr, d_sorted_ids.ptr, d_topk_indices.ptr, d_w2.ptr, d_grouped_outputs.ptr, M, H, D, K, stream));
+        CUDA_CHECK(launch_output_combine(ws.grouped_outputs, ws.sorted_assignment_ids, ws.topk_indices, ws.topk_weights, d_b2.ptr, d_output.ptr, M, N, D, K, stream));
         if (record_events) CUDA_CHECK(cudaEventRecord(events[8], stream));
-        CUDA_CHECK(launch_output_combine(d_grouped_outputs.ptr, d_sorted_ids.ptr, d_topk_indices.ptr, d_topk_weights.ptr, d_b2.ptr, d_output.ptr, M, N, D, K, stream));
-        if (record_events) CUDA_CHECK(cudaEventRecord(events[9], stream));
     };
 
     // Warmup
@@ -254,6 +243,19 @@ void run_benchmark(const BenchConfig& cfg, bool print_stage_table) {
         std::chrono::duration<double, std::milli>(wall_end - wall_start).count() /
         static_cast<double>(cfg.iters);
 
+    // Measure launch_moe_forward_with_workspace directly.
+    std::vector<float> ws_samples(cfg.iters);
+    for (int it = 0; it < cfg.iters; ++it) {
+        CUDA_CHECK(cudaEventRecord(events[0], stream));
+        CUDA_CHECK(launch_moe_forward_with_workspace(
+            d_input.ptr, d_logits.ptr, d_w1.ptr, d_b1.ptr, d_w2.ptr, d_b2.ptr, d_output.ptr,
+            N, E, D, H, K, &ws, stream
+        ));
+        CUDA_CHECK(cudaEventRecord(events[1], stream));
+        CUDA_CHECK(cudaEventSynchronize(events[1]));
+        CUDA_CHECK(cudaEventElapsedTime(&ws_samples[it], events[0], events[1]));
+    }
+
     // Also measure launch_moe_forward (includes per-call cudaMalloc/cudaFree).
     const int alloc_iters = std::min(cfg.iters, 15);
     std::vector<float> e2e_alloc_samples(alloc_iters);
@@ -269,12 +271,13 @@ void run_benchmark(const BenchConfig& cfg, bool print_stage_table) {
     }
 
     Stats total_stats = summarize(total_samples);
+    Stats ws_stats = summarize(ws_samples);
     Stats alloc_stats = summarize(e2e_alloc_samples);
 
-    double tokens_per_sec = static_cast<double>(N) / (total_stats.mean_ms / 1000.0);
-    double us_per_token = (total_stats.mean_ms * 1000.0) / static_cast<double>(N);
+    double tokens_per_sec = static_cast<double>(N) / (ws_stats.mean_ms / 1000.0);
+    double us_per_token = (ws_stats.mean_ms * 1000.0) / static_cast<double>(N);
     double alloc_tokens_per_sec = static_cast<double>(N) / (alloc_stats.mean_ms / 1000.0);
-    double alloc_overhead_ms = std::max(0.0, alloc_stats.mean_ms - total_stats.mean_ms);
+    double alloc_overhead_ms = std::max(0.0, alloc_stats.mean_ms - ws_stats.mean_ms);
 
     std::cout << std::fixed << std::setprecision(4);
     std::cout << "\n====================================================================\n";
@@ -283,14 +286,15 @@ void run_benchmark(const BenchConfig& cfg, bool print_stage_table) {
               << " dist=" << dist_name(cfg.dist)
               << " (iters=" << cfg.iters << ")\n";
     std::cout << "--------------------------------------------------------------------\n";
-    std::cout << "Steady-state GPU (pre-allocated): mean=" << total_stats.mean_ms
-              << " ms | min=" << total_stats.min_ms
-              << " ms | p95=" << total_stats.p95_ms << " ms\n";
-    std::cout << "Host wall-clock per iter:         mean=" << wall_mean_ms << " ms\n";
-    std::cout << "Throughput (steady-state):        " << std::setprecision(1) << tokens_per_sec
+    std::cout << "launch_moe_forward_with_workspace: mean=" << ws_stats.mean_ms
+              << " ms | min=" << ws_stats.min_ms
+              << " ms | p95=" << ws_stats.p95_ms << " ms\n";
+    std::cout << "Stage-instrumented GPU sum:        mean=" << total_stats.mean_ms << " ms\n";
+    std::cout << "Host wall-clock per iter:          mean=" << wall_mean_ms << " ms\n";
+    std::cout << "Throughput (with workspace):       " << std::setprecision(1) << tokens_per_sec
               << " tokens/sec (" << std::setprecision(2) << us_per_token << " us/token)\n";
     std::cout << std::setprecision(4);
-    std::cout << "launch_moe_forward (with alloc):  mean=" << alloc_stats.mean_ms
+    std::cout << "launch_moe_forward (with alloc):   mean=" << alloc_stats.mean_ms
               << " ms | alloc overhead=" << alloc_overhead_ms << " ms | "
               << std::setprecision(1) << alloc_tokens_per_sec << " tokens/sec\n";
 
@@ -320,6 +324,7 @@ void run_benchmark(const BenchConfig& cfg, bool print_stage_table) {
         CUDA_CHECK(cudaEventDestroy(events[i]));
     }
     CUDA_CHECK(cudaStreamDestroy(stream));
+    free_moe_workspace(&ws);
 }
 
 RoutingDist parse_dist(const char* s) {
